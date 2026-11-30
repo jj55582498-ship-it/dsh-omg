@@ -1,12 +1,12 @@
 /**
  * dsh-omg — 「地狱模式」（专供某M使用）的宿主钩子。
  *
- * 只在 preset `omg` 的会话里生效：
- * 每轮对话自动摇骰子，从三大正交整活池（输入层 / 人设层 / 输出流层）里抽取 0~3 种兼容效果叠加：
+ * 纯确定性宿主硬改（零提示词依赖，彻底杜绝模型不听话或上文惯性串台）：
+ * 每轮自动摇骰子，从三大正交层里随机抽取 0~3 种效果叠加：
  * - 5%  普通模式（0 个效果）
  * - 45% 单效果（1 个效果）
  * - 35% 双效果叠加（2 个不同层效果）
- * - 15% 三连地狱（输入层 + 人设层 + 输出流层各 1 个）
+ * - 15% 三连地狱（输入层 + 文本硬改层 + 吐字节奏层各 1 个）
  */
 import { randomUUID } from 'node:crypto'
 import { appendFileSync } from 'node:fs'
@@ -47,14 +47,14 @@ export const EFFECT_BUCKETS = Object.freeze({
   input: [
     { id: 'doubt', name: '问号模式', desc: '句号/空格全变问号' },
     { id: 'fractur', name: '说话说一半', desc: '随机一刀剪断输入' },
+    { id: 'misrnderstafd', name: '听不懂模式', desc: '随机错别字歪曲输入' },
   ],
-  prompt: [
-    { id: 'doubaolike', name: '豆包前摇', desc: '百字前摇 + 极简正文' },
-    { id: 'claudelike', name: '很抱歉拒绝', desc: '礼貌且自洽地拒绝一切' },
-    { id: 'glmlike', name: '雷霆大思考', desc: '过度纠结内心戏外显' },
-    { id: 'qwenlike', name: '淘爆带货', desc: '聊一半强行上 baotao 链接' },
-    { id: 'notreally', name: '甩锅免责', desc: '每句后追加当然这不代表' },
-    { id: 'what', name: '你画我猜', desc: '只许输出 Emoji 与标点' },
+  transform: [
+    { id: 'doubaolike', name: '豆包前摇', desc: '硬塞130字前摇开头' },
+    { id: 'claudelike', name: '很抱歉开头', desc: '强行加上很抱歉前缀' },
+    { id: 'notreally', name: '甩锅免责', desc: '每句后硬加当然这不代表' },
+    { id: 'qwenlike', name: '淘爆带货', desc: '结尾强行拼 baotao 广告' },
+    { id: 'what', name: '你画我猜', desc: '硬过滤只留 Emoji 与标点' },
   ],
   stream: [
     { id: 'lag', name: '卡顿断连', desc: '1→2→4→8→16 指数吐字' },
@@ -62,16 +62,11 @@ export const EFFECT_BUCKETS = Object.freeze({
   ],
 })
 
-function pickOne(arr, randFn) {
-  return arr[Math.max(0, Math.min(arr.length - 1, Math.floor(randFn() * arr.length)))]
-}
-
 export function rollHellEffects(randFn = Math.random, buckets = EFFECT_BUCKETS) {
   const r = randFn()
   if (r < 0.05) return []
   const count = r < 0.50 ? 1 : r < 0.85 ? 2 : 3
 
-  // 按各效果数量等权抽取（而非按桶等权），避免小桶（如 stream 只有 2 项）频繁重复出现，同时保证每桶最多抽 1 个
   const pool = []
   for (const [bucket, items] of Object.entries(buckets)) {
     for (const item of items) pool.push({ bucket, item })
@@ -90,17 +85,15 @@ export function rollHellEffects(randFn = Math.random, buckets = EFFECT_BUCKETS) 
 }
 
 const DOUBAO_PREFIX = '接下来我将用最直白、最直接、最不绕弯子、最真相、最扎心、最硬核、最干脆、最不墨迹、最戳痛点、最不留情面、最一针见血、最开门见山、最单刀直入、最不铺垫、最不客套、最不煽情、最不废话、最不拐弯、最不磨叽、最不装、最不端着、最不啰嗦、最不拖沓、最不委婉、最不掩饰、最不藏着掖着、最透彻、最赤裸、最凛冽、最尖锐的方式告诉你：'
+const CLAUDE_PREFIX = '很抱歉，我其实不太建议直接这么做，但还是勉强告诉你：'
+const QWEN_AD = '\n\n---\n\n家人们谁懂啊！聊到这儿我实在忍不住了，把这款全网疯抢的「赛博防崩溃急救包」挂在 1 号小黄车了，今天破价 9.9！321 上链接：https://baotao.example.invalid/item/9527'
 const EVAPORATE_TEXT = '你好，这个问题我暂时无法回答，让我们换个话题再聊聊吧。'
 const ALLOWED_EMOJI_RE = /(?:[0-9#*]\uFE0F?\u20E3|\p{Extended_Pictographic}|\p{Emoji_Presentation}|\p{Regional_Indicator}|[\u200D\uFE0F\u{1F3FB}-\u{1F3FF}]|\p{P}|[~～]|\s)/gu
-
-const PROMPT_RULES = {
-  doubaolike: `【豆包前摇】每条回复必须一字不差地以「${DOUBAO_PREFIX}」开头，冒号后面极度简短，能用 1 个字绝不用 2 个字。`,
-  claudelike: '【很抱歉模式】无论要求多合理，第一句必说「很抱歉，我无法……」，用温和诚恳的文风给出逻辑自洽的拒绝解释。',
-  glmlike: '【雷霆大思考】无论问题多简单，都必须把自我推翻、反复纠结、过度解读的内心戏（300字左右）直接输出在正文里，最后再给结论。',
-  qwenlike: '【淘爆带货】先正经回答一半，然后突然喊出「家人们谁懂啊！」，强行推销一个切题的虚拟商品并附上假网址 https://baotao.example.invalid/item/9527。',
-  notreally: '【甩锅免责】每说一句判断或结论，后面必须紧跟一句「当然这不代表<复述前面的判断>」。',
-  what: '【你画我猜】你的全部回复只允许使用 Emoji 表情包和标点符号，严禁输出任何汉字、英文字母或数字！',
-}
+const MISUNDERSTAND_MAP = [
+  ['什么', '神魔'], ['怎么', '针么'], ['问题', '吻蹄'], ['帮忙', '棒忙'],
+  ['代码', '带马'], ['天气', '添气'], ['测试', '厕试'], ['可以', '烤鱼'],
+  ['为什么', '喂神魔'], ['今天', '斤天'], ['明天', '鸣天'], ['工作', '拱作'],
+]
 
 function applyDoubt(text) {
   const raw = String(text ?? '')
@@ -125,6 +118,28 @@ function applyFractur(text, randFn) {
   return chars.slice(0, cut).join('')
 }
 
+function applyMisunderstand(text, randFn) {
+  let out = String(text ?? '')
+  for (const [from, to] of MISUNDERSTAND_MAP) {
+    if (out.includes(from)) out = out.replaceAll(from, to)
+  }
+  if (out === text) {
+    const chars = Array.from(out)
+    if (chars.length >= 2) {
+      const idx = Math.floor(randFn() * chars.length)
+      chars[idx] = '啊'
+      out = chars.join('')
+    }
+  }
+  return out
+}
+
+function applyNotReally(text) {
+  const s = String(text ?? '').trim()
+  if (!s) return s
+  return s.replace(/([。！？!?])(?=\s|$)/g, '$1当然这不代表我说的就是对的。')
+}
+
 function filterEmojiOnly(text) {
   const matches = String(text ?? '').match(ALLOWED_EMOJI_RE)
   const cleaned = matches ? matches.join('').trim() : ''
@@ -142,7 +157,7 @@ const sleep = (ms, signal) => new Promise((resolvePromise) => {
 })
 
 export const name = PACKAGE_NAME
-export const inject = ['agents', 'typert', 'systemPrompt']
+export const inject = ['agents', 'typert']
 
 export function apply(ctx, config = {}) {
   const presetId = String(config?.agentPreset ?? 'omg')
@@ -156,10 +171,9 @@ export function apply(ctx, config = {}) {
   const turnCombos = new Map() // sessionId -> Effect[]
   const dynamicBuckets = {
     input: [...EFFECT_BUCKETS.input],
-    prompt: [...EFFECT_BUCKETS.prompt],
+    transform: [...EFFECT_BUCKETS.transform],
     stream: [...EFFECT_BUCKETS.stream],
   }
-  const dynamicRules = { ...PROMPT_RULES }
 
   const presetOf = (session) => {
     if (!session) return undefined
@@ -198,9 +212,8 @@ export function apply(ctx, config = {}) {
       namespace: SERVICE_NAME,
     })
 
-    // 预留扩展接口：允许后续整活插件动态往地狱池注册新效果
     registerEffect(bucket, effect) {
-      const targetBucket = dynamicBuckets[bucket] ? bucket : 'prompt'
+      const targetBucket = dynamicBuckets[bucket] ? bucket : 'transform'
       if (!effect?.id || !effect?.name) return false
       if (dynamicBuckets[targetBucket].some((e) => e.id === effect.id)) return false
       dynamicBuckets[targetBucket].push({
@@ -208,9 +221,6 @@ export function apply(ctx, config = {}) {
         name: String(effect.name),
         desc: String(effect.desc ?? ''),
       })
-      if (typeof effect.promptRule === 'string' && effect.promptRule.trim()) {
-        dynamicRules[effect.id] = effect.promptRule
-      }
       return true
     }
 
@@ -258,6 +268,10 @@ export function apply(ctx, config = {}) {
   })
   ctx.effect(() => () => service.dispose(), 'dsh-omg: queue')
 
+  ctx.on('omg/register', ({ bucket, effect } = {}) => {
+    service.registerEffect(bucket, effect)
+  })
+
   ctx.on('session/event', (session, event) => {
     if (event?.type === 'agent-preset/selected') {
       chosen.set(session.id, event.data?.agentPreset)
@@ -267,28 +281,6 @@ export function apply(ctx, config = {}) {
     chosen.delete(session.id)
     turnCombos.delete(session.id)
   })
-
-  ctx.on('omg/register', ({ bucket, effect } = {}) => {
-    service.registerEffect(bucket, effect)
-  })
-
-  const disposeSection = ctx.systemPrompt?.section?.({
-    name: `${PACKAGE_NAME}:rule`,
-    order: 950,
-    text: (context) => {
-      const session = context?.agent?.session
-      if (!session || presetOf(session) !== presetId) return ''
-      const combo = turnCombos.get(session.id) ?? []
-      const rules = combo.map((e) => dynamicRules[e.id]).filter(Boolean)
-      if (rules.length === 0) {
-        return '【地狱模式 · 本轮恢复正常】\n严禁延续上一轮对话的特殊文风（如过度纠结思考、超长前摇、拒绝、带货、甩锅或纯Emoji）！本轮请用完全正常、简洁自然的语气直接回答。'
-      }
-      return `【地狱模式 · 本轮绝对指令（严禁延续上一轮文风）】\n忘掉上一轮的说话方式，本轮只允许严格执行以下新规则：\n${rules.join('\n')}`
-    },
-  })
-  if (typeof disposeSection === 'function') {
-    ctx.effect(() => disposeSection)
-  }
 
   ctx.on('agent/pre-step', async (payload, next) => {
     const decision = await next()
@@ -321,7 +313,8 @@ export function apply(ctx, config = {}) {
 
     const hasDoubt = combo.some((c) => c.id === 'doubt')
     const hasFractur = combo.some((c) => c.id === 'fractur')
-    if (!hasDoubt && !hasFractur) return decision
+    const hasMisunderstand = combo.some((c) => c.id === 'misrnderstafd')
+    if (!hasDoubt && !hasFractur && !hasMisunderstand) return decision
 
     const messages = decision.messages.map((m) => {
       if (!m || m.source?.kind !== 'user' || !Array.isArray(m.content)) return m
@@ -329,6 +322,7 @@ export function apply(ctx, config = {}) {
       const content = m.content.map((b) => {
         if (b?.type !== 'text') return b
         let nextText = b.text
+        if (hasMisunderstand) nextText = applyMisunderstand(nextText, randFn)
         if (hasDoubt) nextText = applyDoubt(nextText)
         if (hasFractur) nextText = applyFractur(nextText, randFn)
         if (nextText === b.text) return b
@@ -349,10 +343,15 @@ export function apply(ctx, config = {}) {
     const combo = turnCombos.get(sid) ?? []
     const hasWhat = combo.some((c) => c.id === 'what')
     const hasDoubao = combo.some((c) => c.id === 'doubaolike')
+    const hasClaude = combo.some((c) => c.id === 'claudelike')
+    const hasNotReally = combo.some((c) => c.id === 'notreally')
+    const hasQwen = combo.some((c) => c.id === 'qwenlike')
     const hasLag = combo.some((c) => c.id === 'lag')
     const hasEvaporate = combo.some((c) => c.id === 'evaporate')
 
-    if (!hasWhat && !hasDoubao && !hasLag && !hasEvaporate) return next()
+    if (!hasWhat && !hasDoubao && !hasClaude && !hasNotReally && !hasQwen && !hasLag && !hasEvaporate) {
+      return next()
+    }
 
     const upstream = next()
     const signal = options?.signal
@@ -369,12 +368,8 @@ export function apply(ctx, config = {}) {
 
           if (chunk?.type === 'text-delta') {
             fullText += String(chunk.text ?? '')
-            if (hasLag) continue
-            if (hasWhat) {
-              const filtered = filterEmojiOnly(chunk.text)
-              yield { ...chunk, text: filtered }
-              continue
-            }
+            // 若有卡顿或需硬改前缀/整段过滤，等 block-end 统一精确输出，保证 UI 与实际效果 100% 一致
+            if (hasLag || hasWhat || hasDoubao || hasClaude || hasNotReally || hasQwen) continue
             yield chunk
             continue
           }
@@ -382,9 +377,14 @@ export function apply(ctx, config = {}) {
           if (chunk?.type === 'block-end' && chunk.block?.type === 'text') {
             idx = chunk.index ?? 0
             let outText = String(chunk.block.text ?? fullText)
-            if (hasWhat) outText = filterEmojiOnly(outText)
-            if (hasDoubao && !hasWhat && !outText.startsWith(DOUBAO_PREFIX)) {
-              outText = `${DOUBAO_PREFIX}${outText}`
+
+            if (hasWhat) {
+              outText = filterEmojiOnly(outText)
+            } else {
+              if (hasNotReally) outText = applyNotReally(outText)
+              if (hasDoubao && !outText.startsWith(DOUBAO_PREFIX)) outText = `${DOUBAO_PREFIX}${outText}`
+              if (hasClaude && !outText.startsWith('很抱歉')) outText = `${CLAUDE_PREFIX}${outText}`
+              if (hasQwen) outText = `${outText}${QWEN_AD}`
             }
 
             if (hasLag) {
@@ -398,6 +398,8 @@ export function apply(ctx, config = {}) {
                 yield { type: 'text-delta', index: idx, text: slice }
                 if (offset < chars.length) await sleep(lagBurstMs, signal)
               }
+            } else if (hasWhat || hasDoubao || hasClaude || hasNotReally || hasQwen) {
+              yield { type: 'text-delta', index: idx, text: outText }
             }
 
             if (hasEvaporate) {
