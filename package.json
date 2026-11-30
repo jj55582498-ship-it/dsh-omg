@@ -1,0 +1,41 @@
+{
+  "name": "dsh-omg",
+  "version": "1.0.0",
+  "description": "地狱模式：专供某M使用——每轮摇骰子随机叠加 0~3 种整活效果（5% 普通 / 45% 单效果 / 35% 双效果 / 15% 三连地狱），排列组合折磨到底。",
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "presets",
+    "assets",
+    "locale",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": [
+        "./cordis.patch.yml",
+        "./presets/omg.patch.yml"
+      ]
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-api-gateway"
+      ],
+      "platform": "web",
+      "immediately": true
+    }
+  },
+  "engines": {
+    "node": ">=22.16.0"
+  }
+}
