@@ -280,7 +280,10 @@ export function apply(ctx, config = {}) {
       if (!session || presetOf(session) !== presetId) return ''
       const combo = turnCombos.get(session.id) ?? []
       const rules = combo.map((e) => dynamicRules[e.id]).filter(Boolean)
-      return rules.join('\n')
+      if (rules.length === 0) {
+        return '【地狱模式 · 本轮恢复正常】\n严禁延续上一轮对话的特殊文风（如过度纠结思考、超长前摇、拒绝、带货、甩锅或纯Emoji）！本轮请用完全正常、简洁自然的语气直接回答。'
+      }
+      return `【地狱模式 · 本轮绝对指令（严禁延续上一轮文风）】\n忘掉上一轮的说话方式，本轮只允许严格执行以下新规则：\n${rules.join('\n')}`
     },
   })
   if (typeof disposeSection === 'function') {
