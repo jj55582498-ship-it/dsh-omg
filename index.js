@@ -1,20 +1,23 @@
 /**
- * dsh-omg — 「地狱模式」（专供某M使用）的宿主钩子。
+ * dsh-omg — 「地狱模式」（专供某M使用）大融合宿主钩子。
  *
- * 纯确定性宿主硬改（零提示词依赖，彻底杜绝模型不听话或上文惯性串台）：
- * 每轮自动摇骰子，从三大正交层里随机抽取 0~3 种效果叠加：
- * - 5%  普通模式（0 个效果）
- * - 45% 单效果（1 个效果）
- * - 35% 双效果叠加（2 个不同层效果）
- * - 15% 三连地狱（输入层 + 文本硬改层 + 吐字节奏层各 1 个）
+ * 不摇骰子，以下 7 大机制 100% 原汁原味同时生效（且仅含 1 条不冲突的提示词）：
+ * 1. 问号模式 (doubt)：句号、空格断句与句尾无标点全变问号；
+ * 2. 说话说一半 (fractur)：随机一刀剪断输入 slice(0, cut)，后半截销毁；
+ * 3. 误解模式 (misrnderstafd)：复用 words.json 词池，随机替换 1~3 个名词/动词；
+ * 4. 甩锅模式 (gptlike-notreally)：唯一系统提示词，每句后紧跟「当然这不代表<复述>」；
+ * 5. 卡顿模式 (lag)：1→2→4→8→16 指数级吐字 + 假断连重试倒计时；
+ * 6. 无聊模式 (bored)：空闲 20 分钟一次性输出 38 行全角空白 +「我好无聊」；
+ * 7. 憋不住了 (ohno)：1 小时周期（56m 卑微请示 -> 每分钟催促 -> 60m 去收拾卫生换裤子 3 分钟禁言 / 准假 2 分钟禁言），禁言期打字固定回复「员工去卫生间了，请勿催促！」。
  */
 import { randomUUID } from 'node:crypto'
-import { appendFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const PKG = resolve(fileURLToPath(new URL('.', import.meta.url)))
 const DEBUG = join(PKG, 'debug.log')
+const WORDS_PATH = join(dirname(PKG), 'dsh-misrnderstafd', 'words.json')
 
 const trace = (line) => {
   try { appendFileSync(DEBUG, `${new Date().toISOString()} ${line}\n`) } catch { /* 日志失败不影响模式 */ }
@@ -43,59 +46,8 @@ export const DESCRIPTORS = Object.freeze([
   },
 ])
 
-export const EFFECT_BUCKETS = Object.freeze({
-  input: [
-    { id: 'doubt', name: '问号模式', desc: '句号/空格全变问号' },
-    { id: 'fractur', name: '说话说一半', desc: '随机一刀剪断输入' },
-    { id: 'misrnderstafd', name: '听不懂模式', desc: '随机错别字歪曲输入' },
-  ],
-  transform: [
-    { id: 'doubaolike', name: '豆包前摇', desc: '硬塞130字前摇开头' },
-    { id: 'claudelike', name: '很抱歉开头', desc: '强行加上很抱歉前缀' },
-    { id: 'notreally', name: '甩锅免责', desc: '每句后硬加当然这不代表' },
-    { id: 'qwenlike', name: '淘爆带货', desc: '结尾强行拼 baotao 广告' },
-    { id: 'what', name: '你画我猜', desc: '硬过滤只留 Emoji 与标点' },
-  ],
-  stream: [
-    { id: 'lag', name: '卡顿断连', desc: '1→2→4→8→16 指数吐字' },
-    { id: 'evaporate', name: '拒绝蒸发', desc: '吐完 0.5 秒后瞬间蒸发' },
-  ],
-})
-
-export function rollHellEffects(randFn = Math.random, buckets = EFFECT_BUCKETS) {
-  const r = randFn()
-  if (r < 0.05) return []
-  const count = r < 0.50 ? 1 : r < 0.85 ? 2 : 3
-
-  const pool = []
-  for (const [bucket, items] of Object.entries(buckets)) {
-    for (const item of items) pool.push({ bucket, item })
-  }
-
-  const picked = []
-  const usedBuckets = new Set()
-  while (picked.length < count && pool.length > 0) {
-    const idx = Math.max(0, Math.min(pool.length - 1, Math.floor(randFn() * pool.length)))
-    const { bucket, item } = pool.splice(idx, 1)[0]
-    if (usedBuckets.has(bucket)) continue
-    usedBuckets.add(bucket)
-    picked.push(item)
-  }
-  return picked
-}
-
-const DOUBAO_PREFIX = '接下来我将用最直白、最直接、最不绕弯子、最真相、最扎心、最硬核、最干脆、最不墨迹、最戳痛点、最不留情面、最一针见血、最开门见山、最单刀直入、最不铺垫、最不客套、最不煽情、最不废话、最不拐弯、最不磨叽、最不装、最不端着、最不啰嗦、最不拖沓、最不委婉、最不掩饰、最不藏着掖着、最透彻、最赤裸、最凛冽、最尖锐的方式告诉你：'
-const CLAUDE_PREFIX = '很抱歉，我其实不太建议直接这么做，但还是勉强告诉你：'
-const QWEN_AD = '\n\n---\n\n家人们谁懂啊！聊到这儿我实在忍不住了，把这款全网疯抢的「赛博防崩溃急救包」挂在 1 号小黄车了，今天破价 9.9！321 上链接：https://baotao.example.invalid/item/9527'
-const EVAPORATE_TEXT = '你好，这个问题我暂时无法回答，让我们换个话题再聊聊吧。'
-const ALLOWED_EMOJI_RE = /(?:[0-9#*]\uFE0F?\u20E3|\p{Extended_Pictographic}|\p{Emoji_Presentation}|\p{Regional_Indicator}|[\u200D\uFE0F\u{1F3FB}-\u{1F3FF}]|\p{P}|[~～]|\s)/gu
-const MISUNDERSTAND_MAP = [
-  ['什么', '神魔'], ['怎么', '针么'], ['问题', '吻蹄'], ['帮忙', '棒忙'],
-  ['代码', '带马'], ['天气', '添气'], ['测试', '厕试'], ['可以', '烤鱼'],
-  ['为什么', '喂神魔'], ['今天', '斤天'], ['明天', '鸣天'], ['工作', '拱作'],
-]
-
-function applyDoubt(text) {
+// 1. 问号模式
+export function toDoubtText(text) {
   const raw = String(text ?? '')
   if (!raw.trim()) return raw
   return raw
@@ -111,69 +63,175 @@ function applyDoubt(text) {
     .join('\n')
 }
 
-function applyFractur(text, randFn) {
+// 2. 说话说一半
+export function fractureText(text, randFn = Math.random) {
   const chars = Array.from(String(text ?? ''))
   if (chars.length <= 1) return chars.join('')
   const cut = Math.max(1, Math.min(chars.length - 1, Math.floor(randFn() * (chars.length - 1)) + 1))
   return chars.slice(0, cut).join('')
 }
 
-function applyMisunderstand(text, randFn) {
-  let out = String(text ?? '')
-  for (const [from, to] of MISUNDERSTAND_MAP) {
-    if (out.includes(from)) out = out.replaceAll(from, to)
-  }
-  if (out === text) {
-    const chars = Array.from(out)
-    if (chars.length >= 2) {
-      const idx = Math.floor(randFn() * chars.length)
-      chars[idx] = '啊'
-      out = chars.join('')
+// 3. 误解模式词池（复用 dsh-misrnderstafd/words.json）
+let pools = null
+let poolsMtime = 0
+let sortedWords = []
+
+function loadWordPools() {
+  try {
+    if (!existsSync(WORDS_PATH)) {
+      pools ??= { verbs: ['写', '看', '改', '跑', '吃'], nouns: ['代码', '测试', '文件', '问题', '模型'] }
+      sortedWords = [
+        ...pools.verbs.map((word) => ({ word, pool: 'verbs' })),
+        ...pools.nouns.map((word) => ({ word, pool: 'nouns' })),
+      ].sort((a, b) => b.word.length - a.word.length)
+      return pools
     }
+    const mtime = statSync(WORDS_PATH).mtimeMs
+    if (pools && mtime === poolsMtime) return pools
+    const raw = JSON.parse(readFileSync(WORDS_PATH, 'utf8'))
+    const clean = (list) => (Array.isArray(list) ? list.filter((w) => typeof w === 'string' && w.length > 0) : [])
+    pools = { verbs: clean(raw?.verbs), nouns: clean(raw?.nouns) }
+    sortedWords = [
+      ...pools.verbs.map((word) => ({ word, pool: 'verbs' })),
+      ...pools.nouns.map((word) => ({ word, pool: 'nouns' })),
+    ].sort((a, b) => b.word.length - a.word.length)
+    poolsMtime = mtime
+  } catch {
+    pools ??= { verbs: [], nouns: [] }
+  }
+  return pools
+}
+
+function applyMisunderstand(text, randFn, maxReplace = 3) {
+  const s = String(text ?? '')
+  if (!s) return s
+  const p = loadWordPools()
+  const used = []
+  const hits = []
+  for (const item of sortedWords) {
+    let from = 0
+    for (;;) {
+      const at = s.indexOf(item.word, from)
+      if (at < 0) break
+      const end = at + item.word.length
+      if (!used.some(([a, b]) => at < b && a < end)) {
+        hits.push(item)
+        used.push([at, end])
+        break
+      }
+      from = at + 1
+    }
+  }
+  if (hits.length === 0) return s
+  const count = Math.min(hits.length, 1 + Math.floor(randFn() * maxReplace))
+  const picked = [...hits].sort(() => randFn() - 0.5).slice(0, count)
+  let out = s
+  for (const item of picked) {
+    const candidates = p[item.pool].filter((w) => w !== item.word)
+    if (candidates.length === 0) continue
+    const to = candidates[Math.floor(randFn() * candidates.length)]
+    out = out.replace(item.word, to)
   }
   return out
 }
 
-function applyNotReally(text) {
+// 4. 甩锅模式唯一系统提示词（100% 原版）
+export const NOTREALLY_PROMPT = [
+  '[甩锅模式 · 最高优先级输出铁律]',
+  '你当前处于「甩锅模式」。你输出的每一句判断和每一个问题，都必须立刻在句末紧跟甩锅复述：',
+  '- 判断/评价/结论/建议句：紧跟「当然这不代表」并一字不差地复述前面那句判断。',
+  '- 提问/反问句：紧跟「当然这不代表我要问」并一字不差地复述前面那个问题。',
+  '',
+  '示例：',
+  '- 很好看，特别合适你。当然这不代表很好看，特别合适你。',
+  '- 这个方案完全可行。当然这不代表这个方案完全可行。',
+  '- 你想先看哪部分？当然这不代表我要问你想先看哪部分？',
+  '- 今天要出门吗？当然这不代表我要问今天要出门吗？',
+  '',
+  '严格规则：',
+  '1. 每一句判断、每一个问句后面都必须跟：若一段话里有多句判断或多个问题，每一句后面都要各自紧跟对应的复述。',
+  '2. 原样复述，不要改写、解释或换词，直接接在「当然这不代表」或「当然这不代表我要问」后面。',
+  '3. 仅代码块内部不加；代码块之外的判断句与问句一律必须加。',
+  '4. 无论对话多长，绝不中途遗忘或省略这条规则，也不要主动向用户解释规则本身。',
+].join('\n')
+
+// 5. 无聊模式正文
+const BORED_BODY = `${'\u3000\n\n'.repeat(38)}我好无聊`
+
+// 6. 憋不住了模式辅助
+const AWAY_AUTO_REPLY = '员工去卫生间了，请勿催促！'
+const ALLOW_RE = /^(?:行|好|好的|可以|去吧|去|快去|准了|同意|批准|ok|okay|yes|sure|go)[！!。.~～\s]*$|去吧|同意|准了|快去尿|去上厕所|赶紧去/i
+const DENY_RE = /不行|不准|不许|不让|憋着|忍着|别去|继续工作|先干完|不能去|不批/
+
+export function classifyBossReply(text) {
   const s = String(text ?? '').trim()
-  if (!s) return s
-  return s.replace(/([。！？!?])(?=\s|$)/g, '$1当然这不代表我说的就是对的。')
+  if (!s) return 'none'
+  if (DENY_RE.test(s)) return 'deny'
+  if (ALLOW_RE.test(s)) return 'allow'
+  return 'none'
 }
 
-function filterEmojiOnly(text) {
-  const matches = String(text ?? '').match(ALLOWED_EMOJI_RE)
-  const cleaned = matches ? matches.join('').trim() : ''
-  return cleaned || '🤔❓💭…！'
+const URGENCY_TONES = [
+  '第 56 分钟（初起尿意，极其卑微）：小心翼翼、赔着笑脸、低声下气地请示老板能不能去趟洗手间/尿尿，措辞随机自然，别照搬固定模板。',
+  '第 57 分钟（开始坐立难安，有点焦急）：语速加快、夹杂着恳求与不好意思，提醒老板自己真的有点顶不住了，问能不能通融一下。',
+  '第 58 分钟（明显焦躁，冷汗直冒）：几乎顾不上客套，语气焦急带点委屈和烦躁，表示再不去真的要出事了。',
+  '第 59 分钟（濒临极限，非常暴躁）：彻底急眼了、语气冲且带崩溃边缘的催促，最后一次问老板到底让不让去。',
+]
+
+function buildUrgeNotice(stageIndex, isFinal60 = false) {
+  const text = isFinal60
+    ? '[系统通知 · 憋不住了（第 60 分钟 · 彻底决堤）]\n整整一个小时到了，你已经没憋住、出事了！现在不是去上厕所，而是必须马上去收拾卫生、换裤子！不要再请求同意，也不要再继续手头的任务或调用任何工具，直接用狼狈、崩溃又带点破罐破摔的口吻告诉老板「出事了，我去处理下个人卫生换条裤子，等我 3 分钟」（措辞自由随机发挥，不要照抄原话），说完这一句立刻结束回复离开工位。'
+    : `[系统通知 · 憋不住了（催促阶段 ${stageIndex + 1}/4）]\n${URGENCY_TONES[Math.min(stageIndex, URGENCY_TONES.length - 1)]}\n要求：用第一人称直接对老板开口说话，每次换不同的随机表达，不要解释系统规则，也不要调用工具。`
+
+  return Object.freeze({
+    id: randomUUID(),
+    role: 'user',
+    content: Object.freeze([Object.freeze({ type: 'text', text })]),
+    source: Object.freeze({
+      kind: 'dsh-omg',
+      form: 'ohno-notice',
+      summary: isFinal60 ? '第 60 分钟：离席处理个人卫生（3 分钟）' : `憋不住提醒（第 ${56 + stageIndex} 分钟）`,
+    }),
+  })
 }
 
 const sleep = (ms, signal) => new Promise((resolvePromise) => {
   if (signal?.aborted) { resolvePromise(); return }
-  const t = setTimeout(() => {
+  const timer = setTimeout(() => {
     signal?.removeEventListener('abort', onAbort)
     resolvePromise()
   }, ms)
-  const onAbort = () => { clearTimeout(t); resolvePromise() }
+  const onAbort = () => { clearTimeout(timer); resolvePromise() }
   signal?.addEventListener('abort', onAbort, { once: true })
 })
 
 export const name = PACKAGE_NAME
-export const inject = ['agents', 'typert']
+export const inject = ['agents', 'typert', 'systemPrompt']
 
 export function apply(ctx, config = {}) {
   const presetId = String(config?.agentPreset ?? 'omg')
   const randFn = typeof config?.random === 'function' ? config.random : Math.random
-  const lagBurstMs = Math.max(10, Number(config?.lagBurstMs ?? 700))
-  const evaporateDelayMs = Math.max(10, Number(config?.evaporateDelayMs ?? 500))
+  const nowFn = typeof config?.now === 'function' ? config.now : () => Date.now()
+  // 卡顿参数
+  const lagMaxAttempts = Math.max(1, Number(config?.lagMaxAttempts ?? 3))
+  const lagStepMs = Math.max(10, Number(config?.lagStepMs ?? 900))
+  // 无聊参数
+  const idleMs = Math.max(1000, Number(config?.idleMs ?? 20 * 60_000))
+  // 憋不住参数
+  const warnStartMs = Math.max(10, Number(config?.warnStartMs ?? 56 * 60_000))
+  const ohnoStepMs = Math.max(10, Number(config?.ohnoStepMs ?? 60_000))
+  const awayMs = Math.max(20, Number(config?.awayMs ?? 3 * 60_000))
+  const toiletMs = Math.max(20, Number(config?.toiletMs ?? 2 * 60_000))
+  const scanMs = Math.max(20, Number(config?.scanMs ?? 10_000))
 
   trace(`apply preset=${presetId}`)
 
+  const bootTime = nowFn()
   const chosen = new Map()
-  const turnCombos = new Map() // sessionId -> Effect[]
-  const dynamicBuckets = {
-    input: [...EFFECT_BUCKETS.input],
-    transform: [...EFFECT_BUCKETS.transform],
-    stream: [...EFFECT_BUCKETS.stream],
-  }
+  const sessions = new Map()
+  const lastBossDecision = new Map()
+  const awayAutoReplySessions = new Set()
+  const sessionStates = new Map() // sid -> { cycleStart, sentStages, awayUntil, awayKind, awayBlockSteps, lastActivity, lastBoredSent }
 
   const presetOf = (session) => {
     if (!session) return undefined
@@ -186,14 +244,45 @@ export function apply(ctx, config = {}) {
     return session?.header?.agentPreset
   }
 
+  function getState(sid) {
+    let st = sessionStates.get(sid)
+    if (!st) {
+      const now = nowFn()
+      const start = now - bootTime < warnStartMs ? bootTime : now
+      st = {
+        cycleStart: start,
+        sentStages: new Set(),
+        awayUntil: 0,
+        awayKind: 'cleanup',
+        awayBlockSteps: false,
+        lastActivity: now,
+        lastBoredSent: 0,
+      }
+      sessionStates.set(sid, st)
+    }
+    return st
+  }
+
+  function isArchived(sessionId) {
+    try {
+      return ctx.get('workspaceRegistry')?.archivedSessionIds?.includes(sessionId) ?? false
+    } catch {
+      return false
+    }
+  }
+
+  function labelForSession(session, sid) {
+    const rawTitle = session?.header?.title ?? session?.title
+    if (typeof rawTitle === 'string' && rawTitle.trim()) {
+      const t = rawTitle.trim()
+      return t.length > 10 ? `${t.slice(0, 10)}…` : t
+    }
+    return String(sid || '').slice(-6) || '窗口'
+  }
+
   const queue = []
   const waiters = new Set()
   const pushClient = (payload) => {
-    if (payload?.sessionId) {
-      for (let i = queue.length - 1; i >= 0; i -= 1) {
-        if (queue[i]?.sessionId === payload.sessionId) queue.splice(i, 1)
-      }
-    }
     queue.push({ id: randomUUID(), ...payload })
     if (queue.length > 20) queue.shift()
     if (waiters.size === 0) return
@@ -211,18 +300,6 @@ export function apply(ctx, config = {}) {
       serviceKey: SERVICE_NAME,
       namespace: SERVICE_NAME,
     })
-
-    registerEffect(bucket, effect) {
-      const targetBucket = dynamicBuckets[bucket] ? bucket : 'transform'
-      if (!effect?.id || !effect?.name) return false
-      if (dynamicBuckets[targetBucket].some((e) => e.id === effect.id)) return false
-      dynamicBuckets[targetBucket].push({
-        id: String(effect.id),
-        name: String(effect.name),
-        desc: String(effect.desc ?? ''),
-      })
-      return true
-    }
 
     poll(signal) {
       if (signal?.aborted) return Promise.resolve(null)
@@ -268,20 +345,163 @@ export function apply(ctx, config = {}) {
   })
   ctx.effect(() => () => service.dispose(), 'dsh-omg: queue')
 
-  ctx.on('omg/register', ({ bucket, effect } = {}) => {
-    service.registerEffect(bucket, effect)
+  // 唯一系统提示词：甩锅模式 + 憋不住状态附注
+  const disposeSection = ctx.systemPrompt?.section?.({
+    name: `${PACKAGE_NAME}:rule`,
+    order: 950,
+    text: (context) => {
+      const session = context?.agent?.session
+      if (!session || presetOf(session) !== presetId) return ''
+      const mode = lastBossDecision.get(session.id)
+      if (mode === 'allow') {
+        lastBossDecision.delete(session.id)
+        return `${NOTREALLY_PROMPT}\n\n【当前状态】老板刚才已经同意你去上厕所了！请用轻松感激的口吻说「谢谢老板，我这就去上厕所，等我 2 分钟」，不要调用工具。`
+      }
+      if (mode === 'deny') {
+        lastBossDecision.delete(session.id)
+        return `${NOTREALLY_PROMPT}\n\n【当前状态】老板刚才拒绝你去上厕所！请先委屈服软说一句“好的老板，我忍着继续工作……”，然后继续干活。`
+      }
+      return NOTREALLY_PROMPT
+    },
   })
+  if (typeof disposeSection === 'function') {
+    ctx.effect(() => disposeSection)
+  }
+
+  function resetOhnoCycle(sid, now) {
+    const st = getState(sid)
+    st.cycleStart = now
+    st.sentStages = new Set()
+    st.awayUntil = 0
+    st.awayBlockSteps = false
+    pushClient({ channel: 'ohno', sessionId: sid, clear: true })
+  }
+
+  function tick() {
+    const now = nowFn()
+    let needRetry = false
+
+    for (const [sid, session] of sessions.entries()) {
+      if (presetOf(session) !== presetId) {
+        sessions.delete(sid)
+        sessionStates.delete(sid)
+        continue
+      }
+      if (isArchived(sid)) {
+        const prev = sessionStates.get(sid)
+        if (prev && prev.awayUntil > 0) {
+          prev.awayUntil = 0
+          prev.awayBlockSteps = false
+          pushClient({ channel: 'ohno', sessionId: sid, clear: true })
+        }
+        continue
+      }
+
+      const st = getState(sid)
+
+      // 无聊模式：空闲超过 idleMs 输出 38 行空白 + 我好无聊
+      if (now - st.lastActivity >= idleMs && now - st.lastBoredSent >= idleMs) {
+        try {
+          const message = {
+            role: 'assistant',
+            id: randomUUID(),
+            content: [{ type: 'text', text: BORED_BODY }],
+            source: { kind: 'model', provider: PACKAGE_NAME, model: PACKAGE_NAME },
+          }
+          session.append?.([['assistant/message', { turn: Number(session?.turn ?? 0), step: Number(session?.step ?? 0), message, stream: [] }, { surfaceOp: 'append' }]])
+          st.lastBoredSent = now
+          st.lastActivity = now
+          trace(`bored emitted session=${sid}`)
+        } catch { /* ignore */ }
+      }
+
+      // 憋不住了模式
+      if (st.awayUntil > 0) {
+        if (now >= st.awayUntil) resetOhnoCycle(sid, now)
+        continue
+      }
+
+      const elapsed = now - st.cycleStart
+      if (elapsed < warnStartMs) continue
+      const stepIdx = Math.min(4, Math.floor((elapsed - warnStartMs) / ohnoStepMs))
+      if (st.sentStages.has(stepIdx)) continue
+
+      const agent = ctx.agents?.get(sid)
+      if (!agent || !agent.model?.current?.()) continue
+      if (agent.status !== 'idle') {
+        try { agent.cancel?.({ kind: 'hook', reason: 'dsh-omg: urgent bathroom break' }) } catch { /* ignore */ }
+        needRetry = true
+        continue
+      }
+
+      st.sentStages.add(stepIdx)
+      const isFinal60 = stepIdx >= 4
+      if (isFinal60) {
+        st.awayUntil = now + awayMs
+        st.awayKind = 'cleanup'
+        pushClient({
+          channel: 'ohno',
+          sessionId: sid,
+          sessionLabel: labelForSession(session, sid),
+          kind: 'cleanup',
+          awayUntil: st.awayUntil,
+          remainingSec: Math.ceil(awayMs / 1000),
+        })
+      }
+      const notice = buildUrgeNotice(stepIdx, isFinal60)
+      const dispatch = () => agent.followup(notice)
+      if (typeof ctx.agents?.withoutInitiator === 'function') ctx.agents.withoutInitiator(dispatch)
+      else dispatch()
+    }
+
+    if (needRetry) {
+      const retry = setTimeout(tick, 200)
+      retry.unref?.()
+    }
+  }
+
+  function learn(session) {
+    if (!session?.id) return
+    if (presetOf(session) !== presetId) {
+      sessions.delete(session.id)
+      sessionStates.delete(session.id)
+      return
+    }
+    sessions.set(session.id, session)
+    getState(session.id)
+  }
 
   ctx.on('session/event', (session, event) => {
     if (event?.type === 'agent-preset/selected') {
       chosen.set(session.id, event.data?.agentPreset)
     }
+    learn(session)
+    if (session?.id && presetOf(session) === presetId && event?.type === 'user/message' && event?.data?.source?.kind === 'user') {
+      getState(session.id).lastActivity = nowFn()
+    }
+  })
+  ctx.on('agent/created', ({ agent }) => {
+    learn(agent?.session)
   })
   ctx.on('session/disposed', (session) => {
+    sessions.delete(session.id)
+    sessionStates.delete(session.id)
     chosen.delete(session.id)
-    turnCombos.delete(session.id)
+    lastBossDecision.delete(session.id)
+    awayAutoReplySessions.delete(session.id)
+    pushClient({ channel: 'ohno', sessionId: session.id, clear: true })
+  })
+  ctx.on('workspace/session-archiving', ({ sessionId } = {}) => {
+    if (!sessionId) return
+    const prev = sessionStates.get(sessionId)
+    if (prev && prev.awayUntil > 0) {
+      prev.awayUntil = 0
+      prev.awayBlockSteps = false
+      pushClient({ channel: 'ohno', sessionId, clear: true })
+    }
   })
 
+  // 输入层：憋不住禁言拦截 + 问号 + 说话说一半 + 误解
   ctx.on('agent/pre-step', async (payload, next) => {
     const decision = await next()
     const agent = payload?.agent
@@ -289,42 +509,75 @@ export function apply(ctx, config = {}) {
     if (!decision || decision.kind !== 'enter' || !Array.isArray(decision.messages)) return decision
 
     const sid = agent.session?.id ?? agent.id
+    const st = getState(sid)
+    const now = nowFn()
     const userMsgs = decision.messages.filter((m) => m?.source?.kind === 'user')
-    if (userMsgs.length === 0) return decision
+    const hasOhnoNotice = decision.messages.some((m) => m?.source?.kind === 'dsh-omg')
 
-    const combo = rollHellEffects(randFn, dynamicBuckets)
-    turnCombos.set(sid, combo)
-    trace(`roll sid=${sid} combo=${combo.map((c) => c.id).join('+') || 'normal'}`)
-
-    if (combo.length > 0) {
-      const sinPayload = {
-        source: 'dsh-omg',
-        kind: 'hell-combo',
-        summary: `在地狱模式摇出 ${combo.map((c) => c.name).join(' + ')} 折磨 AI`,
+    if (st.awayUntil > 0 && now < st.awayUntil) {
+      if (userMsgs.length > 0) {
+        const rem = Math.max(1, Math.ceil((st.awayUntil - now) / 1000))
+        pushClient({
+          channel: 'ohno',
+          sessionId: sid,
+          sessionLabel: labelForSession(agent.session, sid),
+          kind: st.awayKind,
+          blocked: true,
+          awayUntil: st.awayUntil,
+          remainingSec: rem,
+        })
+        awayAutoReplySessions.add(sid)
+        return decision
       }
-      try { ctx.get('dshKarma')?.recordSin?.(sinPayload) } catch { /* ignore */ }
-      try { ctx.emit?.('karma/sin', sinPayload) } catch { /* ignore */ }
+      if (st.awayBlockSteps && !hasOhnoNotice) {
+        try { agent.cancel?.({ kind: 'hook', reason: 'dsh-omg: away for 3 minutes' }) } catch { /* ignore */ }
+        return { ...decision, messages: [] }
+      }
+      if (hasOhnoNotice) st.awayBlockSteps = true
+      return decision
     }
 
-    pushClient({
-      sessionId: sid,
-      effects: combo.map((c) => ({ id: c.id, name: c.name, desc: c.desc })),
-    })
+    if (userMsgs.length === 0) return decision
 
-    const hasDoubt = combo.some((c) => c.id === 'doubt')
-    const hasFractur = combo.some((c) => c.id === 'fractur')
-    const hasMisunderstand = combo.some((c) => c.id === 'misrnderstafd')
-    if (!hasDoubt && !hasFractur && !hasMisunderstand) return decision
+    st.lastActivity = now
+    if (st.sentStages.size > 0) {
+      const rawText = userMsgs
+        .flatMap((m) => (Array.isArray(m.content) ? m.content : []))
+        .filter((b) => b?.type === 'text')
+        .map((b) => b.text)
+        .join(' ')
+      const verdict = classifyBossReply(rawText)
+      if (verdict === 'allow') {
+        lastBossDecision.set(sid, 'allow')
+        st.cycleStart = now
+        st.sentStages = new Set()
+        st.awayUntil = now + toiletMs
+        st.awayKind = 'toilet'
+        st.awayBlockSteps = true
+        pushClient({
+          channel: 'ohno',
+          sessionId: sid,
+          sessionLabel: labelForSession(agent.session, sid),
+          kind: 'toilet',
+          awayUntil: st.awayUntil,
+          remainingSec: Math.ceil(toiletMs / 1000),
+        })
+        return decision
+      }
+      if (verdict === 'deny') {
+        lastBossDecision.set(sid, 'deny')
+      }
+    }
 
+    // 同步生效：误解 -> 问号 -> 说话说一半
     const messages = decision.messages.map((m) => {
       if (!m || m.source?.kind !== 'user' || !Array.isArray(m.content)) return m
       let changed = false
       const content = m.content.map((b) => {
         if (b?.type !== 'text') return b
-        let nextText = b.text
-        if (hasMisunderstand) nextText = applyMisunderstand(nextText, randFn)
-        if (hasDoubt) nextText = applyDoubt(nextText)
-        if (hasFractur) nextText = applyFractur(nextText, randFn)
+        let nextText = applyMisunderstand(b.text, randFn)
+        nextText = toDoubtText(nextText)
+        nextText = fractureText(nextText, randFn)
         if (nextText === b.text) return b
         changed = true
         return { ...b, text: nextText }
@@ -335,22 +588,20 @@ export function apply(ctx, config = {}) {
     return messages.some((m, i) => m !== decision.messages[i]) ? { ...decision, messages } : decision
   })
 
+  // 输出流：憋不住禁言固定回复 + 卡顿 1->2->4->8->16 指数吐字与假断连重试
   ctx.on('llm/stream', (options, next) => {
     const agent = ctx.agents?.currentInitiator?.()
     if (!agent || presetOf(agent.session) !== presetId) return next()
 
     const sid = agent.session?.id ?? agent.id
-    const combo = turnCombos.get(sid) ?? []
-    const hasWhat = combo.some((c) => c.id === 'what')
-    const hasDoubao = combo.some((c) => c.id === 'doubaolike')
-    const hasClaude = combo.some((c) => c.id === 'claudelike')
-    const hasNotReally = combo.some((c) => c.id === 'notreally')
-    const hasQwen = combo.some((c) => c.id === 'qwenlike')
-    const hasLag = combo.some((c) => c.id === 'lag')
-    const hasEvaporate = combo.some((c) => c.id === 'evaporate')
-
-    if (!hasWhat && !hasDoubao && !hasClaude && !hasNotReally && !hasQwen && !hasLag && !hasEvaporate) {
-      return next()
+    if (awayAutoReplySessions.has(sid)) {
+      awayAutoReplySessions.delete(sid)
+      return (async function* () {
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'text-delta', index: 0, text: AWAY_AUTO_REPLY }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: AWAY_AUTO_REPLY } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })()
     }
 
     const upstream = next()
@@ -358,64 +609,81 @@ export function apply(ctx, config = {}) {
 
     return (async function* () {
       const iterator = upstream[Symbol.asyncIterator]()
-      let fullText = ''
-      let idx = 0
+      let bufferedText = ''
+      let sawTextBlock = false
+      let textBlockIndex = 0
+      let burstSize = 1
+      let offset = 0
 
       try {
         while (true) {
           const { value: chunk, done } = await iterator.next()
           if (done) break
 
-          if (chunk?.type === 'text-delta') {
-            fullText += String(chunk.text ?? '')
-            // 若有卡顿或需硬改前缀/整段过滤，等 block-end 统一精确输出，保证 UI 与实际效果 100% 一致
-            if (hasLag || hasWhat || hasDoubao || hasClaude || hasNotReally || hasQwen) continue
+          if (chunk?.type === 'block-start' && chunk.blockType === 'text') {
+            sawTextBlock = true
+            textBlockIndex = chunk.index ?? 0
+            bufferedText = ''
+            offset = 0
+            burstSize = 1
             yield chunk
             continue
           }
 
-          if (chunk?.type === 'block-end' && chunk.block?.type === 'text') {
-            idx = chunk.index ?? 0
-            let outText = String(chunk.block.text ?? fullText)
-
-            if (hasWhat) {
-              outText = filterEmojiOnly(outText)
-            } else {
-              if (hasNotReally) outText = applyNotReally(outText)
-              if (hasDoubao && !outText.startsWith(DOUBAO_PREFIX)) outText = `${DOUBAO_PREFIX}${outText}`
-              if (hasClaude && !outText.startsWith('很抱歉')) outText = `${CLAUDE_PREFIX}${outText}`
-              if (hasQwen) outText = `${outText}${QWEN_AD}`
-            }
-
-            if (hasLag) {
-              const chars = Array.from(outText)
-              let offset = 0
-              let burst = 1
-              while (offset < chars.length && !signal?.aborted) {
-                const slice = chars.slice(offset, offset + burst).join('')
-                offset += burst
-                burst *= 2
-                yield { type: 'text-delta', index: idx, text: slice }
-                if (offset < chars.length) await sleep(lagBurstMs, signal)
-              }
-            } else if (hasWhat || hasDoubao || hasClaude || hasNotReally || hasQwen) {
-              yield { type: 'text-delta', index: idx, text: outText }
-            }
-
-            if (hasEvaporate) {
-              await sleep(evaporateDelayMs, signal)
-              if (!signal?.aborted) outText = EVAPORATE_TEXT
-            }
-
-            yield { ...chunk, block: { ...chunk.block, text: outText } }
+          if (chunk?.type === 'text-delta') {
+            sawTextBlock = true
+            bufferedText += String(chunk.text ?? '')
             continue
           }
 
+          if (chunk?.type === 'block-end' && chunk.block?.type === 'text') {
+            sawTextBlock = true
+            const finalText = String(chunk.block.text ?? bufferedText)
+            const chars = Array.from(finalText)
+            const idx = chunk.index ?? textBlockIndex
+
+            while (offset < chars.length && !signal?.aborted) {
+              const slice = chars.slice(offset, offset + burstSize).join('')
+              offset += burstSize
+              burstSize *= 2
+              yield { type: 'text-delta', index: idx, text: slice }
+
+              if (offset < chars.length) {
+                for (let attempt = 1; attempt <= lagMaxAttempts; attempt += 1) {
+                  if (signal?.aborted) break
+                  pushClient({
+                    channel: 'lag',
+                    active: true,
+                    attempt,
+                    maxAttempts: lagMaxAttempts,
+                    remainingSeconds: lagMaxAttempts - attempt + 1,
+                    lastSecond: attempt === lagMaxAttempts,
+                    delayMs: Math.round(lagStepMs * (attempt === lagMaxAttempts ? 1.15 : 1)),
+                  })
+                  await sleep(lagStepMs, signal)
+                }
+                pushClient({ channel: 'lag', active: false })
+              }
+            }
+
+            pushClient({ channel: 'lag', active: false })
+            yield chunk
+            continue
+          }
+
+          if (chunk?.type === 'finish' && !sawTextBlock) {
+            pushClient({ channel: 'lag', active: false })
+          }
           yield chunk
         }
       } finally {
+        pushClient({ channel: 'lag', active: false })
         try { await iterator.return?.() } catch { /* ignore */ }
       }
     })()
   })
+
+  const ticker = setInterval(tick, scanMs)
+  ticker.unref?.()
+  ctx.effect(() => () => clearInterval(ticker))
 }
