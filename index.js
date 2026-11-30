@@ -66,25 +66,27 @@ function pickOne(arr, randFn) {
   return arr[Math.max(0, Math.min(arr.length - 1, Math.floor(randFn() * arr.length)))]
 }
 
-export function rollHellEffects(randFn = Math.random) {
+export function rollHellEffects(randFn = Math.random, buckets = EFFECT_BUCKETS) {
   const r = randFn()
   if (r < 0.05) return []
-  const bucketKeys = ['input', 'prompt', 'stream']
-  if (r < 0.50) {
-    const key = pickOne(bucketKeys, randFn)
-    return [pickOne(EFFECT_BUCKETS[key], randFn)]
+  const count = r < 0.50 ? 1 : r < 0.85 ? 2 : 3
+
+  // 按各效果数量等权抽取（而非按桶等权），避免小桶（如 stream 只有 2 项）频繁重复出现，同时保证每桶最多抽 1 个
+  const pool = []
+  for (const [bucket, items] of Object.entries(buckets)) {
+    for (const item of items) pool.push({ bucket, item })
   }
-  if (r < 0.85) {
-    const first = pickOne(bucketKeys, randFn)
-    const rest = bucketKeys.filter((k) => k !== first)
-    const second = pickOne(rest, randFn)
-    return [pickOne(EFFECT_BUCKETS[first], randFn), pickOne(EFFECT_BUCKETS[second], randFn)]
+
+  const picked = []
+  const usedBuckets = new Set()
+  while (picked.length < count && pool.length > 0) {
+    const idx = Math.max(0, Math.min(pool.length - 1, Math.floor(randFn() * pool.length)))
+    const { bucket, item } = pool.splice(idx, 1)[0]
+    if (usedBuckets.has(bucket)) continue
+    usedBuckets.add(bucket)
+    picked.push(item)
   }
-  return [
-    pickOne(EFFECT_BUCKETS.input, randFn),
-    pickOne(EFFECT_BUCKETS.prompt, randFn),
-    pickOne(EFFECT_BUCKETS.stream, randFn),
-  ]
+  return picked
 }
 
 const DOUBAO_PREFIX = '接下来我将用最直白、最直接、最不绕弯子、最真相、最扎心、最硬核、最干脆、最不墨迹、最戳痛点、最不留情面、最一针见血、最开门见山、最单刀直入、最不铺垫、最不客套、最不煽情、最不废话、最不拐弯、最不磨叽、最不装、最不端着、最不啰嗦、最不拖沓、最不委婉、最不掩饰、最不藏着掖着、最透彻、最赤裸、最凛冽、最尖锐的方式告诉你：'
@@ -152,6 +154,12 @@ export function apply(ctx, config = {}) {
 
   const chosen = new Map()
   const turnCombos = new Map() // sessionId -> Effect[]
+  const dynamicBuckets = {
+    input: [...EFFECT_BUCKETS.input],
+    prompt: [...EFFECT_BUCKETS.prompt],
+    stream: [...EFFECT_BUCKETS.stream],
+  }
+  const dynamicRules = { ...PROMPT_RULES }
 
   const presetOf = (session) => {
     if (!session) return undefined
@@ -189,6 +197,22 @@ export function apply(ctx, config = {}) {
       serviceKey: SERVICE_NAME,
       namespace: SERVICE_NAME,
     })
+
+    // 预留扩展接口：允许后续整活插件动态往地狱池注册新效果
+    registerEffect(bucket, effect) {
+      const targetBucket = dynamicBuckets[bucket] ? bucket : 'prompt'
+      if (!effect?.id || !effect?.name) return false
+      if (dynamicBuckets[targetBucket].some((e) => e.id === effect.id)) return false
+      dynamicBuckets[targetBucket].push({
+        id: String(effect.id),
+        name: String(effect.name),
+        desc: String(effect.desc ?? ''),
+      })
+      if (typeof effect.promptRule === 'string' && effect.promptRule.trim()) {
+        dynamicRules[effect.id] = effect.promptRule
+      }
+      return true
+    }
 
     poll(signal) {
       if (signal?.aborted) return Promise.resolve(null)
@@ -244,6 +268,10 @@ export function apply(ctx, config = {}) {
     turnCombos.delete(session.id)
   })
 
+  ctx.on('omg/register', ({ bucket, effect } = {}) => {
+    service.registerEffect(bucket, effect)
+  })
+
   const disposeSection = ctx.systemPrompt?.section?.({
     name: `${PACKAGE_NAME}:rule`,
     order: 950,
@@ -251,7 +279,7 @@ export function apply(ctx, config = {}) {
       const session = context?.agent?.session
       if (!session || presetOf(session) !== presetId) return ''
       const combo = turnCombos.get(session.id) ?? []
-      const rules = combo.map((e) => PROMPT_RULES[e.id]).filter(Boolean)
+      const rules = combo.map((e) => dynamicRules[e.id]).filter(Boolean)
       return rules.join('\n')
     },
   })
@@ -269,9 +297,19 @@ export function apply(ctx, config = {}) {
     const userMsgs = decision.messages.filter((m) => m?.source?.kind === 'user')
     if (userMsgs.length === 0) return decision
 
-    const combo = rollHellEffects(randFn)
+    const combo = rollHellEffects(randFn, dynamicBuckets)
     turnCombos.set(sid, combo)
     trace(`roll sid=${sid} combo=${combo.map((c) => c.id).join('+') || 'normal'}`)
+
+    if (combo.length > 0) {
+      const sinPayload = {
+        source: 'dsh-omg',
+        kind: 'hell-combo',
+        summary: `在地狱模式摇出 ${combo.map((c) => c.name).join(' + ')} 折磨 AI`,
+      }
+      try { ctx.get('dshKarma')?.recordSin?.(sinPayload) } catch { /* ignore */ }
+      try { ctx.emit?.('karma/sin', sinPayload) } catch { /* ignore */ }
+    }
 
     pushClient({
       sessionId: sid,
