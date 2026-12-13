@@ -1,6 +1,6 @@
 {
   "name": "dsh-omg",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "地狱模式：专供某M使用——每轮摇骰子随机叠加 0~3 种整活效果（5% 普通 / 45% 单效果 / 35% 双效果 / 15% 三连地狱），排列组合折磨到底。",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
@@ -36,7 +36,8 @@
     }
   },
   "engines": {
-    "node": ">=22.16.0"
+    "node": ">=22.16.0",
+    "dsh": ">=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"
   },
   "repository": {
     "type": "git",
